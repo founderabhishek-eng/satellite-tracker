@@ -28,7 +28,7 @@ An open page checks for new data every 30 minutes.
 | `data/meta.json` | When the catalog was last updated, and how many satellites |
 | `data/sample.txt` | 296-satellite sample, used until the first catalog is published |
 | `data/land.json` | Simplified world coastlines ([Natural Earth](https://www.naturalearthdata.com/) via world-atlas) |
-| `scripts/update.mjs` | Downloads and converts the CelesTrak data (Node 20, no dependencies) |
+| `scripts/update.mjs` | Downloads and converts the CelesTrak data (Node 20+, no dependencies) |
 | `.github/workflows/update.yml` | Scheduled update and Pages deployment |
 
 ## Setting it up on your own GitHub account
