@@ -47,8 +47,27 @@ function line(o) {
   return [name, o.NORAD_CAT_ID, epoch, ndot(o.MEAN_MOTION_DOT), bstar(o.BSTAR), l2].join("|");
 }
 
-const res = await fetch(URL, { headers: { "User-Agent": "satellite-tracker (GitHub Actions)" } });
-const text = await res.text();
+// CelesTrak is sometimes busy or drops connections. Try a few times, then
+// keep the data already published rather than failing the whole run.
+let res, text;
+for (let attempt = 1; attempt <= 3; attempt++) {
+  try {
+    res = await fetch(URL, {
+      headers: { "User-Agent": "satellite-tracker (GitHub Actions)" },
+      signal: AbortSignal.timeout(90_000),
+    });
+    text = await res.text();
+    if (res.status < 500) break;
+  } catch (err) {
+    console.log(`Attempt ${attempt} failed: ${err.cause?.code || err.message}`);
+    res = null;
+  }
+  if (attempt < 3) await new Promise((r) => setTimeout(r, 30_000 * attempt));
+}
+if (!res) {
+  console.log("CelesTrak could not be reached; keeping the current catalog.");
+  process.exit(0);
+}
 
 if (!res.ok || !text.trimStart().startsWith("[")) {
   console.log(`No new data from CelesTrak (HTTP ${res.status}): ${text.slice(0, 200).trim()}`);
