@@ -1,0 +1,424 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Live Satellite Tracker</title>
+<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@500;700&family=Inter:wght@400;500;600&display=swap" rel="stylesheet">
+<style>
+/* VOICE: a mission-control wall display, calm and exact; numbers first.
+   IDEA: the plotting globe in a ground-station ops room — the sky drawn to scale around Earth.
+   PICTURE: a live orthographic globe with day/night, orbit shells as rings, every satellite as a moving dot.
+   COLOUR and TYPE: night sky ink #070c18, ocean #0f2340, land #24395a; orbit classes sky-blue, violet, coral, leaf. Space Grotesk + Inter.
+   LAYOUT: finding across the top, globe dominant left, selected-satellite card and catalog list right, altitude bars and data loader below. */
+:root{color-scheme:dark;--bg:#070c18;--panel:#0d1528;--line:#1c2a45;--ink:#e8eef9;--mute:#8d9bb5;--leo:#6cc4ff;--meo:#c7a0ff;--geo:#ff8f6e;--heo:#a6e38f;--hi:#fff}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.55 Inter,system-ui,sans-serif;overflow-x:clip;font-variant-numeric:tabular-nums}
+h1,h2,h3{font-family:"Space Grotesk",Inter,sans-serif;margin:0;line-height:1.05;text-wrap:balance}
+a{color:var(--leo)}
+button,input,textarea{font:inherit;color:inherit}
+button:focus-visible,input:focus-visible,textarea:focus-visible,summary:focus-visible{outline:2px solid var(--leo);outline-offset:2px}
+.band{padding:clamp(20px,3vw,40px) max(4vw,16px)}
+.wrap{max-width:1400px;margin:0 auto}
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+</style>
+</head>
+<body>
+<style>
+.top{padding-bottom:12px}
+.top h1{font-size:clamp(28px,3.6vw,46px);max-width:24ch}
+.sub{color:var(--mute);margin:10px 0 0;max-width:80ch}
+.sub b{color:var(--ink);font-weight:600}
+.clock{font-family:"Space Grotesk";font-size:20px;color:var(--ink);white-space:nowrap}
+</style>
+<header class="band top"><div class="wrap">
+  <h1 id="title">Satellites in orbit, positions computed live</h1>
+  <p class="sub"><span class="clock" id="clock">—</span> &nbsp;·&nbsp; <span id="srcline">Loading orbital elements…</span></p>
+</div></header>
+
+<style>
+.main{display:grid;grid-template-columns:minmax(0,1fr) 360px;gap:20px;padding-top:0}
+@media(max-width:960px){.main{grid-template-columns:minmax(0,1fr)}}
+.fig{position:relative;height:clamp(420px,72vh,780px);background:radial-gradient(ellipse at 50% 45%,#0c1730 0%,var(--bg) 70%);border-radius:14px;overflow:hidden;touch-action:none;cursor:grab}
+.fig.drag{cursor:grabbing}
+.fig canvas{position:absolute;inset:0;width:100%;height:100%}
+.legend{position:absolute;left:14px;top:12px;display:flex;flex-wrap:wrap;gap:6px 14px;font-size:13px;color:var(--mute);pointer-events:none}
+.legend i,.dot{display:inline-block;width:9px;height:9px;border-radius:50%;margin-right:6px;vertical-align:1px}
+.ctl{position:absolute;left:12px;right:12px;bottom:12px;display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+.seg{display:flex;background:rgba(7,12,24,.82);border:1px solid var(--line);border-radius:10px;overflow:hidden;backdrop-filter:blur(6px)}
+.seg button{background:none;border:0;padding:0 12px;min-height:40px;cursor:pointer;color:var(--mute);font-size:14px;white-space:nowrap}
+.seg button[aria-pressed=true]{background:#1a2a4a;color:var(--hi)}
+.seg button:hover{color:var(--hi)}
+.tip{position:absolute;pointer-events:none;background:rgba(7,12,24,.92);border:1px solid var(--line);border-radius:8px;padding:4px 8px;font-size:13px;white-space:nowrap;display:none}
+</style>
+<main class="band main wrap">
+<section>
+  <div class="fig" id="fig" aria-label="Globe showing live satellite positions. Drag to rotate, scroll to zoom, click a dot to select.">
+    <canvas id="cv"></canvas>
+    <div class="legend"><span><i style="background:var(--leo)"></i>Low Earth orbit</span><span><i style="background:var(--meo)"></i>Medium</span><span><i style="background:var(--geo)"></i>Geostationary</span><span><i style="background:var(--heo)"></i>Highly elliptical</span></div>
+    <div class="tip" id="tip"></div>
+    <div class="ctl">
+      <div class="seg" role="group" aria-label="Zoom"><button id="zin" aria-pressed="false">Close-up</button><button id="zout" aria-pressed="false">Out to GEO</button></div>
+      <div class="seg" role="group" aria-label="Time speed" id="speeds"><button data-s="1" aria-pressed="true">Real time</button><button data-s="60">60×</button><button data-s="600">600×</button></div>
+      <div class="seg"><button id="now">Now</button><button id="follow" aria-pressed="true">Follow selected</button></div>
+    </div>
+  </div>
+</section>
+
+<style>
+.kpis{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:8px}
+.kpi{background:var(--panel);border-radius:10px;padding:10px 10px 8px}
+.kpi b{display:block;font:700 24px/1.1 "Space Grotesk"}
+.kpi span{font-size:13px;color:var(--mute)}
+.card{background:var(--panel);border-radius:12px;padding:16px;margin-top:12px}
+.card h2{font-size:24px}
+.card .meta{color:var(--mute);font-size:14px;margin:4px 0 12px}
+.figs{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px 14px;margin:0}
+.figs dt{font-size:13px;color:var(--mute)}
+.figs dd{margin:0;font:600 17px/1.2 Inter;white-space:nowrap}
+.figs dd small{font-weight:400;color:var(--mute);font-size:13px}
+.stale{color:var(--geo);font-size:13px;margin-top:10px}
+.list{background:var(--panel);border-radius:12px;padding:12px;margin-top:12px}
+.list input[type=search]{width:100%;min-height:44px;background:var(--bg);border:1px solid var(--line);border-radius:8px;padding:8px 12px;font-size:16px}
+.chips{display:flex;flex-wrap:wrap;gap:6px;margin:10px 0}
+.chips button{min-height:36px;padding:0 12px;border-radius:18px;border:1px solid var(--line);background:none;cursor:pointer;font-size:14px;color:var(--mute)}
+.chips button[aria-pressed=true]{background:#1a2a4a;color:var(--hi);border-color:#2b4170}
+#rows{max-height:340px;overflow:auto;margin:0;padding:0;list-style:none}
+#rows li button{width:100%;display:grid;grid-template-columns:auto minmax(0,1fr) auto;gap:8px;align-items:center;text-align:left;background:none;border:0;border-bottom:1px solid var(--line);padding:9px 4px;cursor:pointer;min-height:44px}
+#rows li button:hover,#rows li button[aria-current=true]{background:#13203b}
+#rows .nm{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#rows .pd{color:var(--mute);font-size:13px;white-space:nowrap}
+.more{color:var(--mute);font-size:13px;padding:8px 4px}
+</style>
+<aside>
+  <div class="kpis" id="kpis"></div>
+  <div class="card" id="card" aria-live="polite"><h2>Select a satellite</h2><p class="meta">Click a dot on the globe or a name below.</p></div>
+  <div class="list">
+    <input type="search" id="q" placeholder="Search name or NORAD number" aria-label="Search satellites">
+    <div class="chips" id="chips"></div>
+    <ul id="rows"></ul>
+  </div>
+</aside>
+</main>
+
+<style>
+.lower{display:grid;grid-template-columns:minmax(0,1.2fr) minmax(0,1fr);gap:28px;padding-top:8px}
+@media(max-width:860px){.lower{grid-template-columns:minmax(0,1fr)}}
+.lower h2{font-size:24px;margin-bottom:6px}
+.lower p{color:var(--mute);margin:0 0 12px;max-width:68ch}
+.bars{display:grid;gap:6px}
+.bar{display:grid;grid-template-columns:9.5em minmax(0,1fr) 3em;gap:10px;align-items:center;font-size:14px}
+.bar .tr{height:16px;background:#111c33;border-radius:4px;overflow:hidden;display:flex}
+.bar .tr span{height:100%}
+.bar em{font-style:normal;text-align:right;color:var(--mute)}
+details{background:var(--panel);border-radius:12px;padding:14px 16px;margin-top:14px}
+summary{cursor:pointer;font-weight:600;min-height:28px}
+.drop{margin-top:12px;border:1.5px dashed #2b4170;border-radius:10px;padding:14px;text-align:center;color:var(--mute)}
+.drop.on{border-color:var(--leo);color:var(--ink)}
+textarea{width:100%;min-height:110px;background:var(--bg);border:1px solid var(--line);border-radius:8px;padding:10px;font:13px/1.4 ui-monospace,Menlo,monospace;margin-top:10px}
+.btns{display:flex;flex-wrap:wrap;gap:8px;margin-top:10px}
+.btns button,.btns label{min-height:44px;padding:0 16px;border-radius:8px;border:1px solid #2b4170;background:#13203b;cursor:pointer;display:inline-flex;align-items:center;font-size:15px}
+#msg{margin-top:8px;font-size:14px;color:var(--heo)}
+ol{padding-left:20px;margin:8px 0;color:var(--mute)}
+</style>
+<section class="band wrap lower">
+  <div>
+    <h2>Where they are right now, by altitude</h2>
+    <p>Current height above Earth for every satellite with a valid position, updated every few seconds. Most traffic sits in low orbit; the spike near 35,786 km is the geostationary belt.</p>
+    <div class="bars" id="bars"></div>
+  </div>
+  <div>
+    <h2>About the data</h2>
+    <p id="about">Positions come from two-line element sets (TLEs) run through the SGP4 orbit model in your browser, so every dot moves in real time. Elements age: low-orbit predictions drift by a few kilometres a day, so this site downloads fresh elements from <a href="https://celestrak.org/">CelesTrak</a> every six hours and picks them up automatically while it stays open.</p>
+    <details id="loader">
+      <summary>Load your own data file</summary>
+      <ol>
+        <li>Open <a href="https://celestrak.org/NORAD/elements/gp.php?GROUP=active&amp;FORMAT=json">CelesTrak active satellites (JSON)</a>. JSON includes the newest objects with 6‑digit catalog numbers, which the older TLE format can’t hold. CelesTrak refreshes it every two hours.</li>
+        <li>Save the page, or select all and copy it.</li>
+        <li>Drop the file here, choose it, or paste it below. It stays in this browser; “Show the published catalog” switches back.</li>
+      </ol>
+      
+      <div class="drop" id="drop">Drop a .txt / .tle / .json file here</div>
+      <textarea id="paste" placeholder="…or paste TLE text or SatNOGS JSON here"></textarea>
+      <div class="btns"><button id="usepaste">Use pasted data</button><label>Choose file<input type="file" id="file" accept=".txt,.tle,.json,text/plain,application/json" hidden></label><button id="reset">Show the published catalog</button></div>
+      <div id="msg" role="status"></div>
+    </details>
+  </div>
+</section>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/d3/7.9.0/d3.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/satellite.js@5.0.0/dist/satellite.min.js"></script>
+<script>
+{
+const RE=6378.137, MU=398600.4418, D2R=Math.PI/180, R2D=180/Math.PI, TAU=2*Math.PI;
+const CLS={LEO:{c:'#6cc4ff',n:'Low Earth orbit',s:'LEO'},MEO:{c:'#c7a0ff',n:'Medium Earth orbit',s:'MEO'},GEO:{c:'#ff8f6e',n:'Geostationary',s:'GEO'},HEO:{c:'#a6e38f',n:'Highly elliptical',s:'HEO'}};
+const LS='sattrack.catalog.v1';
+const $=id=>document.getElementById(id);
+const esc=s=>String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const fmt=(v,d=0)=>v.toLocaleString('en-US',{maximumFractionDigits:d,minimumFractionDigits:d});
+
+let sats=[],land=null,sel=null,hov=null,filt='ALL',query='',srcLabel='';
+let rot=[-20,-25],zoomK=1,follow=true,speed=1,anchorReal=Date.now(),anchorSim=Date.now();
+const simNow=()=>anchorSim+(Date.now()-anchorReal)*speed;
+
+/* ---------- parsing ---------- */
+function mk(name,id,l1,l2){
+  let rec;try{rec=satellite.twoline2satrec(l1,l2)}catch(e){return null}
+  if(!rec||rec.error)return null;
+  const revs=rec.no*1440/TAU, e=rec.ecco, nrad=rec.no/60, a=Math.cbrt(MU/(nrad*nrad));
+  const cls=e>0.25?'HEO':revs>=11.25?'LEO':(revs>0.9&&revs<1.1)?'GEO':'MEO';
+  const nm=String(name).trim()||('NORAD '+id);
+  return {name:nm,id:String(id).trim(),rec,cls,c:[nm.replace(/\|/g,'/'),String(id).trim(),l1.slice(18,32),l1.slice(33,43),l1.slice(53,61),l2.slice(8,63)].join('|'),inc:rec.inclo*R2D,per:1440/revs,
+    apo:a*(1+e)-RE,peri:a*(1-e)-RE,epoch:(rec.jdsatepoch-2440587.5)*864e5,ok:false,x:0,y:0,z:0,r:0,alt:0,lat:0,lon:0,v:0};
+}
+function fromCompact(txt){
+  const out=[];
+  for(const ln of txt.split('\n')){const f=ln.split('|');if(f.length<6)continue;
+    const l1='1 00000U          '+f[2]+' '+f[3]+'  00000-0 '+f[4]+' 0  9990';
+    const l2='2 00000 '+f[5]+'000000';
+    const s=mk(f[0],f[1],l1,l2);if(s)out.push(s)}
+  return out;
+}
+const pad=(v,d,w)=>Number(v).toFixed(d).padStart(w);
+const bsF=v=>{v=Number(v)||0;if(!v)return ' 00000+0';let a=Math.abs(v),e=Math.floor(Math.log10(a))+1,m=Math.round(a/10**e*1e5);if(m>=100000){m=10000;e++}if(Math.abs(e)>9)return ' 00000+0';return (v<0?'-':' ')+String(m).padStart(5,'0')+(e<0?'-':'+')+Math.abs(e)};
+const ndF=v=>{v=Number(v)||0;return (v<0?'-':' ')+Math.min(Math.abs(v),.99999999).toFixed(8).replace(/^0/,'')};
+function ommLine(o){ // CelesTrak OMM JSON record -> compact line (works for 6-digit catalog numbers)
+  const t=new Date(/Z|[+-]\d\d:?\d\d$/.test(o.EPOCH)?o.EPOCH:o.EPOCH+'Z'),y=t.getUTCFullYear(),doy=(t-Date.UTC(y,0,1))/864e5+1;
+  const ep=String(y%100).padStart(2,'0')+doy.toFixed(8).padStart(12,'0');
+  const l2=pad(o.INCLINATION,4,8)+' '+pad(o.RA_OF_ASC_NODE,4,8)+' '+Number(o.ECCENTRICITY).toFixed(7).slice(2)+' '+pad(o.ARG_OF_PERICENTER,4,8)+' '+pad(o.MEAN_ANOMALY,4,8)+' '+pad(o.MEAN_MOTION,8,11);
+  return [String(o.OBJECT_NAME||'').replace(/\|/g,'/'),o.NORAD_CAT_ID,ep,ndF(o.MEAN_MOTION_DOT),bsF(o.BSTAR),l2].join('|');
+}
+function fromUser(txt){
+  txt=txt.trim();const out=[];
+  if(txt[0]!=="["&&/^[^\n]*\|[^\n]*\|[^\n]*\|/.test(txt)){const l=fromCompact(txt);if(l.length)return l}
+  if(txt[0]==='['){
+    let j;try{j=JSON.parse(txt)}catch(e){throw new Error('That JSON could not be read.')}
+    if(j.length&&j[0]&&j[0].MEAN_MOTION!==undefined){const l=fromCompact(j.map(ommLine).join('\n'));if(l.length)return l}
+    for(const o of j){if(o&&o.tle1&&o.tle2){const s=mk(String(o.tle0||'').replace(/^0 /,''),o.norad_cat_id??o.tle1.slice(2,7),o.tle1,o.tle2);if(s)out.push(s)}}
+    if(!out.length)throw new Error('No orbital elements found in that JSON.');
+    return out;
+  }
+  const L=txt.split(/\r?\n/).map(s=>s.trimEnd());
+  for(let i=0;i<L.length-1;i++){
+    if(L[i].startsWith('1 ')&&L[i+1].startsWith('2 ')&&L[i].length>=63){
+      const prev=i>0&&!L[i-1].startsWith('2 ')?L[i-1].replace(/^0 /,''):'';
+      const s=mk(prev,L[i].slice(2,7).trim(),L[i],L[i+1]);if(s)out.push(s);i++}
+  }
+  if(!out.length)throw new Error('No two-line element sets found in that text.');
+  return out;
+}
+
+/* ---------- propagation ---------- */
+function propagate(d,part,parts){
+  const g=satellite.gstime(d);parts=parts||1;part=part||0;
+  const a=Math.floor(sats.length*part/parts),b=Math.floor(sats.length*(part+1)/parts);
+  for(let i=a;i<b;i++){const s=sats[i];
+    let pv;try{pv=satellite.propagate(s.rec,d)}catch(e){pv=null}
+    const p=pv&&pv.position;
+    if(!p||!isFinite(p.x)){s.ok=false;continue}
+    const f=satellite.eciToEcf(p,g),r=Math.hypot(f.x,f.y,f.z);
+    if(r<RE+80){s.ok=false;continue}
+    s.ok=true;s.x=f.x;s.y=f.y;s.z=f.z;s.r=r;s.alt=r-RE;s.lat=Math.asin(f.z/r)*R2D;s.lon=Math.atan2(f.y,f.x)*R2D;
+    const v=pv.velocity;s.v=Math.hypot(v.x,v.y,v.z);
+  }
+}
+function propagate1(s,d){const k=sats;sats=[s];propagate(d);sats=k}
+function orbitPath(s,d){
+  const g=satellite.gstime(d),N=180,span=Math.min(s.per,1500)*6e4,pts=[],trk=[];
+  for(let i=0;i<=N;i++){
+    const t=new Date(d.getTime()+span*i/N);let pv;try{pv=satellite.propagate(s.rec,t)}catch(e){continue}
+    const p=pv&&pv.position;if(!p||!isFinite(p.x))continue;
+    const f=satellite.eciToEcf(p,g),r=Math.hypot(f.x,f.y,f.z);
+    pts.push([Math.atan2(f.y,f.x)*R2D,Math.asin(f.z/r)*R2D,r]);
+    const gd=satellite.eciToGeodetic(p,satellite.gstime(t));trk.push([gd.longitude*R2D,gd.latitude*R2D]);
+  }
+  return {pts,trk};
+}
+function subsolar(d){
+  const n=d.getTime()/864e5+2440587.5-2451545,L=(280.46+0.9856474*n)*D2R,g=(357.528+0.9856003*n)*D2R;
+  const lam=L+(1.915*Math.sin(g)+0.02*Math.sin(2*g))*D2R,eps=(23.439-4e-7*n)*D2R;
+  const dec=Math.asin(Math.sin(eps)*Math.sin(lam)),ra=Math.atan2(Math.cos(eps)*Math.sin(lam),Math.cos(lam));
+  let lon=(ra-satellite.gstime(d))*R2D;lon=((lon+540)%360)-180;return [lon,dec*R2D];
+}
+
+/* ---------- drawing ---------- */
+const fig=$('fig'),cv=$('cv'),ctx=cv.getContext('2d'),base=document.createElement('canvas'),bctx=base.getContext('2d');
+let W=0,H=0,dpr=1,R=100,cx=0,cy=0,baseKey='',path=null,orbit=null,orbitT=0;
+const Rmin=()=>Math.min(W,H)*0.45/7.3, Rmax=()=>Math.min(W,H)*1.4, Rdef=()=>Math.min(W,H)*0.33;
+function size(){const b=fig.getBoundingClientRect();dpr=Math.min(devicePixelRatio||1,2);W=b.width;H=b.height;
+  for(const c of [cv,base]){c.width=Math.round(W*dpr);c.height=Math.round(H*dpr)}cx=W/2;cy=H/2;baseKey=''}
+const ro=new ResizeObserver(size);ro.observe(fig);
+function proj(){return d3.geoOrthographic().rotate(rot).scale(R).translate([cx,cy]).clipAngle(90)}
+function toXY(lon,lat,r,rf){const q=rf([lon,lat]),l=q[0]*D2R,p=q[1]*D2R,X=Math.cos(p)*Math.sin(l),Y=Math.sin(p),D=Math.cos(p)*Math.cos(l),k=r/RE;
+  return [cx+R*k*X,cy-R*k*Y,D<0&&Math.hypot(X,Y)*k<1]}
+function drawBase(d){
+  const key=rot.map(v=>v.toFixed(2)).join()+R.toFixed(2)+W+H+Math.floor(d.getTime()/6e4);
+  if(key===baseKey)return;baseKey=key;
+  const p=proj(),c=bctx;c.setTransform(dpr,0,0,dpr,0,0);c.clearRect(0,0,W,H);path=d3.geoPath(p,c);
+  // orbit shells as silhouette rings
+  c.setLineDash([3,5]);c.lineWidth=1;c.font='12px Inter';c.fillStyle='#5d6c88';
+  for(const [alt,lab] of [[2000,'LEO edge · 2,000 km'],[20200,'GPS · 20,200 km'],[35786,'GEO · 35,786 km']]){
+    const rr=R*(RE+alt)/RE;if(rr>Math.hypot(W,H))continue;c.strokeStyle='#22314f';c.beginPath();c.arc(cx,cy,rr,0,TAU);c.stroke();
+    const ly=cy-rr*0.7071-6,lx=cx+rr*0.7071+6;if(lx<W-120&&ly>34)c.fillText(lab,lx,ly)}
+  c.setLineDash([]);
+  const glow=c.createRadialGradient(cx,cy,R*0.95,cx,cy,R*1.12);glow.addColorStop(0,'rgba(108,196,255,.28)');glow.addColorStop(1,'rgba(108,196,255,0)');
+  c.fillStyle=glow;c.beginPath();c.arc(cx,cy,R*1.12,0,TAU);c.fill();
+  const oc=c.createRadialGradient(cx-R*.35,cy-R*.35,R*.1,cx,cy,R);oc.addColorStop(0,'#1a3a66');oc.addColorStop(1,'#0b1a33');
+  c.fillStyle=oc;c.beginPath();path({type:'Sphere'});c.fill();
+  c.strokeStyle='rgba(140,170,220,.10)';c.lineWidth=.7;c.beginPath();path(d3.geoGraticule10());c.stroke();
+  if(land){c.fillStyle='#2b4468';c.beginPath();path(land);c.fill();c.strokeStyle='rgba(170,200,240,.35)';c.lineWidth=.6;c.stroke()}
+  const ss=subsolar(d);c.fillStyle='rgba(2,5,14,.55)';c.beginPath();path(d3.geoCircle().center([ss[0]+180,-ss[1]]).radius(90)());c.fill();
+  c.strokeStyle='rgba(160,190,240,.35)';c.lineWidth=1;c.beginPath();path({type:'Sphere'});c.stroke();
+}
+function frame(){
+  const d=new Date(simNow());
+  if(sats.length<=1500)propagate(d);else{const P=Math.ceil(sats.length/2500);propagate(d,frame.n++%P,P)}
+  if(sel&&sats.length>1500)propagate1(sel,d);
+  if(follow&&sel&&sel.ok){const t=[-sel.lon,-Math.max(-70,Math.min(70,sel.lat))];
+    let dl=((t[0]-rot[0]+540)%360)-180;rot=[rot[0]+dl*0.08,rot[1]+(t[1]-rot[1])*0.08]}
+  drawBase(d);
+  ctx.setTransform(dpr,0,0,dpr,0,0);ctx.clearRect(0,0,W,H);ctx.drawImage(base,0,0,W,H);
+  const rf=d3.geoRotation(rot);
+  if(sel&&(!orbit||Math.abs(d-orbitT)>2000||orbit.s!==sel)){orbit=orbitPath(sel,d);orbit.s=sel;orbitT=+d}
+  if(sel&&orbit){
+    ctx.save();ctx.setLineDash([4,4]);ctx.strokeStyle='rgba(255,255,255,.45)';ctx.lineWidth=1.2;ctx.beginPath();path.context(ctx);
+    path({type:'LineString',coordinates:orbit.trk});ctx.stroke();ctx.restore();
+    const col=CLS[sel.cls].c;ctx.lineWidth=1.6;let prev=null;
+    for(const q of orbit.pts){const p=toXY(q[0],q[1],q[2],rf);
+      if(prev){ctx.strokeStyle=p[2]||prev[2]?'rgba(255,255,255,.12)':col;ctx.beginPath();ctx.moveTo(prev[0],prev[1]);ctx.lineTo(p[0],p[1]);ctx.stroke()}prev=p}
+  }
+  const vis=[],big=sats.length>3000,sz=big?1.5:2.4;
+  for(const k in CLS){ctx.fillStyle=CLS[k].c;ctx.beginPath();
+    for(const s of sats){if(s.cls!==k||!s.ok)continue;if(filt!=='ALL'&&filt!==k)continue;
+      const p=toXY(s.lon,s.lat,s.r,rf);s.sx=p[0];s.sy=p[1];s.hid=p[2];if(p[2]||p[0]<-5||p[1]<-5||p[0]>W+5||p[1]>H+5)continue;
+      if(big)ctx.rect(p[0]-sz/2,p[1]-sz/2,sz,sz);else{ctx.moveTo(p[0]+sz,p[1]);ctx.arc(p[0],p[1],sz,0,TAU)}vis.push(s)}
+    ctx.globalAlpha=big?.8:.92;ctx.fill();ctx.globalAlpha=1}
+  frame.vis=vis;
+  for(const s of [hov,sel]){if(!s||!s.ok||s.hid)continue;
+    ctx.strokeStyle='#fff';ctx.lineWidth=2;ctx.beginPath();ctx.arc(s.sx,s.sy,s===sel?8:6,0,TAU);ctx.stroke();
+    if(s===sel){ctx.font='600 13px Inter';const w=ctx.measureText(s.name).width;let lx=s.sx+12,ly=s.sy-10;if(lx+w>W-8)lx=s.sx-12-w;
+      ctx.fillStyle='rgba(7,12,24,.8)';ctx.fillRect(lx-4,ly-14,w+8,20);ctx.fillStyle='#fff';ctx.fillText(s.name,lx,ly)}}
+  requestAnimationFrame(frame);
+}
+frame.n=0;
+
+/* ---------- interaction ---------- */
+let dragging=null;
+fig.addEventListener('pointerdown',e=>{if(e.target.closest('.ctl'))return;dragging={x:e.clientX,y:e.clientY,r:rot.slice(),moved:false};fig.setPointerCapture(e.pointerId)});
+fig.addEventListener('pointermove',e=>{
+  if(dragging){const dx=e.clientX-dragging.x,dy=e.clientY-dragging.y;if(Math.hypot(dx,dy)>4){dragging.moved=true;fig.classList.add('drag');setFollow(false)}
+    if(dragging.moved){const k=90/R*0.9;rot=[dragging.r[0]+dx*k,Math.max(-89,Math.min(89,dragging.r[1]-dy*k))]}return}
+  const b=fig.getBoundingClientRect();hov=pick(e.clientX-b.left,e.clientY-b.top);const tip=$('tip');
+  if(hov){tip.textContent=hov.name+' · '+fmt(hov.alt)+' km';tip.style.display='block';tip.style.left=Math.min(e.clientX-b.left+14,W-tip.offsetWidth-6)+'px';tip.style.top=(e.clientY-b.top+14)+'px'}else tip.style.display='none'});
+fig.addEventListener('pointerup',e=>{if(dragging&&!dragging.moved){const b=fig.getBoundingClientRect();const s=pick(e.clientX-b.left,e.clientY-b.top);if(s)select(s,true)}dragging=null;fig.classList.remove('drag')});
+fig.addEventListener('pointerleave',()=>{hov=null;$('tip').style.display='none'});
+fig.addEventListener('wheel',e=>{e.preventDefault();setR(R*Math.exp(-e.deltaY*0.0015))},{passive:false});
+function pick(x,y){let best=null,bd=144;for(const s of frame.vis||[]){const d=(s.sx-x)**2+(s.sy-y)**2;if(d<bd){bd=d;best=s}}return best}
+function setR(v){R=Math.max(Rmin(),Math.min(Rmax(),v));$('zin').setAttribute('aria-pressed',String(Math.abs(R-Rdef())<1));$('zout').setAttribute('aria-pressed',String(Math.abs(R-Rmin())<1))}
+$('zin').onclick=()=>setR(Rdef());$('zout').onclick=()=>setR(Rmin());
+function setFollow(v){follow=v;$('follow').setAttribute('aria-pressed',String(v))}
+$('follow').onclick=()=>setFollow(!follow);
+$('speeds').onclick=e=>{const b=e.target.closest('button');if(!b)return;anchorSim=simNow();anchorReal=Date.now();speed=+b.dataset.s;
+  for(const x of $('speeds').children)x.setAttribute('aria-pressed',String(x===b))};
+$('now').onclick=()=>{anchorSim=Date.now();anchorReal=Date.now();speed=1;for(const x of $('speeds').children)x.setAttribute('aria-pressed',String(x.dataset.s==='1'))};
+
+/* ---------- panels ---------- */
+function select(s,fromGlobe){sel=s;orbit=null;card();
+  for(const b of $('rows').querySelectorAll('button'))b.setAttribute('aria-current',String(b.dataset.i===String(sats.indexOf(s))));
+  if(!fromGlobe)setFollow(true)}
+function card(){
+  const s=sel;if(!s)return;const c=CLS[s.cls],age=(simNow()-s.epoch)/864e5;
+  const ns=s.lat>=0?'N':'S',ew=s.lon>=0?'E':'W';
+  $('card').innerHTML=`<h2>${esc(s.name)}</h2><p class="meta"><span class="dot" style="background:${c.c}"></span>${c.n} · NORAD ${esc(s.id)} · <a href="https://www.n2yo.com/satellite/?s=${encodeURIComponent(s.id)}">more on N2YO</a></p>`+
+   (s.ok?`<dl class="figs">
+    <div><dt>Altitude</dt><dd>${fmt(s.alt)} <small>km</small></dd></div>
+    <div><dt>Speed</dt><dd>${fmt(s.v,2)} <small>km/s</small></dd></div>
+    <div><dt>Latitude</dt><dd>${fmt(Math.abs(s.lat),2)}° ${ns}</dd></div>
+    <div><dt>Longitude</dt><dd>${fmt(Math.abs(s.lon),2)}° ${ew}</dd></div>
+    <div><dt>Orbit period</dt><dd>${s.per>=120?fmt(s.per/60,2)+' <small>h</small>':fmt(s.per,1)+' <small>min</small>'}</dd></div>
+    <div><dt>Inclination</dt><dd>${fmt(s.inc,1)}°</dd></div>
+    <div><dt>Perigee</dt><dd>${fmt(s.peri)} <small>km</small></dd></div>
+    <div><dt>Apogee</dt><dd>${fmt(s.apo)} <small>km</small></dd></div></dl>`:`<p class="meta">No valid position at this time: its elements are too old for the model to place it.</p>`)+
+   `<p class="${age>14?'stale':'meta'}" style="margin:10px 0 0">Elements ${age<1?'less than a day':fmt(age)+(fmt(age)==='1'?' day':' days')} old${age>14?' — position is approximate':''}</p>`;
+}
+function kpis(){
+  const n={LEO:0,MEO:0,GEO:0,HEO:0};for(const s of sats)n[s.cls]++;
+  $('kpis').innerHTML=Object.keys(CLS).map(k=>`<div class="kpi"><b style="color:${CLS[k].c}">${fmt(n[k])}</b><span>${k}</span></div>`).join('');
+  $('chips').innerHTML=['ALL',...Object.keys(CLS)].map(k=>`<button data-k="${k}" aria-pressed="${filt===k}">${k==='ALL'?'All '+fmt(sats.length):CLS[k].s+' '+fmt(n[k])}</button>`).join('');
+}
+$('chips').onclick=e=>{const b=e.target.closest('button');if(!b)return;filt=b.dataset.k;for(const x of $('chips').children)x.setAttribute('aria-pressed',String(x===b));list()};
+$('q').oninput=e=>{query=e.target.value.trim().toLowerCase();list()};
+function list(){
+  const m=[];sats.forEach((s,i)=>{if(filt!=='ALL'&&s.cls!==filt)return;if(query&&!s.name.toLowerCase().includes(query)&&!s.id.includes(query))return;m.push(i)});
+  m.sort((a,b)=>sats[a].name.localeCompare(sats[b].name));
+  const cap=250;$('rows').innerHTML=m.slice(0,cap).map(i=>{const s=sats[i];
+    return `<li><button data-i="${i}" aria-current="${s===sel}"><span class="dot" style="background:${CLS[s.cls].c}"></span><span class="nm">${esc(s.name)}</span><span class="pd">${s.per>=120?fmt(s.per/60,1)+' h':fmt(s.per)+' min'}</span></button></li>`}).join('')+
+    (m.length>cap?`<li class="more">${fmt(m.length-cap)} more — type to narrow the list</li>`:'')+(m.length?'':'<li class="more">No satellites match.</li>');
+}
+$('rows').onclick=e=>{const b=e.target.closest('button[data-i]');if(b)select(sats[+b.dataset.i],false)};
+const BK=[[0,500,'Under 500 km'],[500,800,'500–800 km'],[800,1200,'800–1,200 km'],[1200,2000,'1,200–2,000 km'],[2000,19000,'2,000–19,000 km'],[19000,24000,'19,000–24,000 km'],[24000,35000,'24,000–35,000 km'],[35000,36600,'35,000–36,600 km'],[36600,1e9,'Above 36,600 km']];
+function bars(){
+  const rows=BK.map(b=>{const c={LEO:0,MEO:0,GEO:0,HEO:0};let t=0;for(const s of sats)if(s.ok&&s.alt>=b[0]&&s.alt<b[1]){c[s.cls]++;t++}return {b,c,t}});
+  const mx=Math.max(1,...rows.map(r=>r.t));
+  $('bars').innerHTML=rows.map(r=>`<div class="bar"><span>${r.b[2]}</span><div class="tr" title="${r.t} satellites">${Object.keys(CLS).map(k=>r.c[k]?`<span style="width:${r.c[k]/mx*100}%;background:${CLS[k].c}"></span>`:'').join('')}</div><em>${fmt(r.t)}</em></div>`).join('');
+}
+function header(){
+  const ok=sats.filter(s=>s.ok).length;
+  $('title').textContent=`${fmt(ok)} satellites, positions computed live`;
+  const ep=sats.map(s=>s.epoch).sort((a,b)=>a-b),med=ep[Math.floor(ep.length/2)]||0;
+  $('srcline').textContent=`${srcLabel} · median element epoch ${new Date(med).toISOString().slice(0,16).replace('T',' ')} UTC`;
+}
+setInterval(()=>{const d=new Date(simNow());$('clock').textContent=d.toISOString().slice(0,19).replace('T',' ')+' UTC'+(speed>1||Math.abs(simNow()-Date.now())>3000?' (simulated)':'');card()},500);
+setInterval(()=>{bars();header()},4000);
+
+function load(list,label){sats=list;srcLabel=label;sel=sats.find(s=>s.id==='25544')||sats[0]||null;orbit=null;
+  propagate(new Date(simNow()));kpis();list_();card();bars();header()}
+function list_(){list()}
+
+/* ---------- data: published catalog, refreshed by GitHub Actions ---------- */
+let pubAt=0;
+const ago=ms=>{const h=(Date.now()-ms)/36e5;return h<1?`${Math.max(1,Math.round(h*60))} min ago`:h<48?`${Math.round(h)} h ago`:`${Math.round(h/24)} days ago`};
+async function getText(url){const r=await fetch(url,{cache:'no-cache'});if(!r.ok)throw new Error(url+' '+r.status);return r.text()}
+async function loadPublished(first){
+  let meta;try{meta=JSON.parse(await getText('data/meta.json'))}catch(e){return false}
+  const at=Date.parse(meta.updated);if(!first&&at<=pubAt)return true;
+  if(first)$('srcline').textContent=`Loading ${fmt(meta.count||0)} satellites…`;
+  try{const l=fromCompact(await getText('data/catalog.txt'));if(!l.length)return false;
+    const keep=sel&&sel.id;pubAt=at;load(l,`${fmt(l.length)} satellites from CelesTrak, updated ${new Date(at).toISOString().slice(0,16).replace('T',' ')} UTC`);
+    const k=keep&&sats.find(s=>s.id===keep);if(k)select(k,false);return true}catch(e){return false}
+}
+
+/* ---------- loader (your own file, this browser only) ---------- */
+async function useText(t,name){
+  let l;try{l=fromUser(t)}catch(e){$('msg').textContent=e.message;return}
+  load(l,`${fmt(l.length)} satellites from ${name}`);$('paste').value='';
+  try{localStorage.setItem(LS,JSON.stringify({t:l.map(s=>s.c).join('\n'),name,at:Date.now()}));$('msg').textContent=`Loaded ${fmt(l.length)} satellites (kept in this browser only).`}
+  catch(e){$('msg').textContent=`Loaded ${fmt(l.length)} satellites for this visit.`}
+}
+$('usepaste').onclick=()=>useText($('paste').value,'pasted data');
+$('file').onchange=e=>{const f=e.target.files[0];if(f)f.text().then(t=>useText(t,f.name))};
+const drop=$('drop');
+for(const ev of ['dragenter','dragover'])drop.addEventListener(ev,e=>{e.preventDefault();drop.classList.add('on')});
+for(const ev of ['dragleave','drop'])drop.addEventListener(ev,e=>{e.preventDefault();drop.classList.remove('on')});
+drop.addEventListener('drop',e=>{const f=e.dataTransfer.files[0];if(f)f.text().then(t=>useText(t,f.name))});
+$('reset').onclick=async()=>{try{localStorage.removeItem(LS)}catch(e){}pubAt=0;if(!(await loadPublished(true)))snapshot();$('msg').textContent='Showing the published catalog.'};
+
+let snapTxt='';
+function snapshot(){const l=fromCompact(snapTxt);load(l,`${fmt(l.length)}-satellite sample (full catalog not published yet)`)}
+async function boot(){
+  size();R=Rdef();setR(R);
+  try{const [s,l]=await Promise.all([getText('data/sample.txt'),getText('data/land.json').then(JSON.parse)]);snapTxt=s;land=l}
+  catch(e){$('srcline').textContent='Could not load the data files.';return}
+  let saved=null;try{saved=JSON.parse(localStorage.getItem(LS)||'null')}catch(e){}
+  if(saved&&saved.t){try{const l=fromUser(saved.t);load(l,`${fmt(l.length)} satellites from ${saved.name}, loaded ${new Date(saved.at).toLocaleDateString()}`)}catch(e){saved=null}}
+  if(!saved){snapshot();loadPublished(true)}
+  if(sel&&sel.ok)rot=[-sel.lon,-sel.lat];
+  requestAnimationFrame(frame);
+  setInterval(()=>{let own=false;try{own=!!localStorage.getItem(LS)}catch(e){}if(!own)loadPublished(false)},30*60*1000); // pick up new data while the page stays open
+}
+boot();
+}
+</script>
+</body>
+</html>
